@@ -1,12 +1,151 @@
 name: ci
-on: [push, pull_request]
+
+# Two jobs:
+#   verify : repository self-check + tests + reference properties. No toolchain
+#            beyond Python, always blocking.
+#   coq    : installs Coq from apt and compiles every proof file in dependency
+#            order. ADVISORY (continue-on-error) because the project's toolchain
+#            of record is Rocq 9.0.1 while ubuntu-latest ships an older Coq;
+#            a failure here is a signal to inspect, not a merge blocker.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   verify:
+    name: verify (python)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Repository self-check
+
+      - name: Repository self-check (provenance hashes, compile, README links)
         run: python verify.py
+
+      # One test imports qis_debugger from the parent monorepo, which is not
+      # part of this repository. Deselected so a fresh clone is green; the
+      # unfiltered run is shown below as advisory evidence.
+      - name: Unit tests (excluding the case that needs a sibling repository)
+        run: >
+          python -m pytest tests_qis_formal -q
+          --deselect "tests_qis_formal/test_qis_formal.py::TestCrossValidation::test_cross_validate_qis2_binary"
+
+      - name: Unit tests (unfiltered, advisory)
+        continue-on-error: true
+        run: python -m pytest tests_qis_formal -q
+
+      - name: Executable reference properties (33/33)
+        run: python -X utf8 -m qis_formal.reference
+
+      - name: Package imports
+        run: python -c "import qis_formal; print(qis_formal.__version__)"
+
+  coq:
+    name: coq compile (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Coq
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends coq
+          coqc --version
+
+      - name: Compile proof targets in dependency order
+        working-directory: qis_formal
+        run: |
+          set -euo pipefail
+          files=(
+            QIS_Formal_Core.v
+            QIS_Full_ISA_Coq.v
+            QIS_Extension_Instructions_Coq.v
+            QIS_5Domain_Invariance.v
+            QIS_Hybrid_Coq.v
+            QIS_Energy_Budget.v
+            QIS_Contract_Predicates.v
+            QIS_Qext_Semantics.v
+            PEMQT_Domain_Folding_Coq.v
+            QSL_Failure_Contract.v
+            QSL_Lowering_Refinement.v
+            spec/QIS_Formal_text_spec.v
+          )
+          failed=0
+          for f in "${files[@]}"; do
+            echo "::group::coqc $f"
+            if coqc -q "$f"; then
+              echo "PASS $f"
+            else
+              echo "FAIL $f"
+              failed=$((failed + 1))
+            fi
+            echo "::endgroup::"
+          done
+          echo "compiled $(( ${#files[@]} - failed ))/${#files[@]} proof targets"
+          test "$failed" -eq 0
+
+      - name: Compile the two files outside the declared target (advisory)
+        working-directory: qis_formal
+        run: |
+          set -uo pipefail
+          for f in QIS_FSM_v4.v QIS_Refinement_v4.v; do
+            echo "::group::coqc $f"
+            coqc -q "$f" && echo "PASS $f" || echo "FAIL $f"
+            echo "::endgroup::"
+          done
+
+      - name: Prove that no target file admits its obligations
+        run: |
+          set -euo pipefail
+          if grep -nE '^\s*(Admitted|admit)\b' \
+               qis_formal/*.v qis_formal/spec/*.v; then
+            echo "::error::admit/Admitted found in a proof target"
+            exit 1
+          fi
+          echo "no admit/Admitted in proof targets"
+
+  nusmv:
+    name: nusmv models (advisory)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      # NuSMV is not preinstalled on the runner image and is not reliably
+      # packaged for ubuntu-latest, so the install is best-effort and the
+      # model-check step is skipped with a notice when it is unavailable.
+      - name: Install NuSMV (best effort)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nusmv || true
+
+      - name: Detect NuSMV
+        id: probe
+        run: |
+          if command -v nusmv >/dev/null 2>&1; then
+            echo "have=1" >> "$GITHUB_OUTPUT"
+            nusmv -h 2>&1 | head -n 3 || true
+          else
+            echo "have=0" >> "$GITHUB_OUTPUT"
+            echo "::notice::nusmv is unavailable on this runner; LTL properties were not checked"
+          fi
+
+      - name: Model-check the three LTL models
+        if: steps.probe.outputs.have == '1'
+        run: |
+          set -uo pipefail
+          status=0
+          for f in nusmv/*.smv; do
+            echo "::group::nusmv $f"
+            printf 'check_ltlspec\nquit\n' | nusmv "$f" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
