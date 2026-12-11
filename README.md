@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/yuhang997613/rtl-formal/actions/workflows/ci.yml/badge.svg)](https://github.com/yuhang997613/rtl-formal/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> One repository, one subproject — part of a [29-repository research portfolio](https://github.com/yuhang997613?tab=repositories).
+> One repository, one subproject — part of a [open research portfolio](https://github.com/yuhang997613/research-portfolio).
 
 Rocq/Coq models and proofs for the QIS instruction set, the PEMQT control
 machinery, and the QSL failure/lowering contracts, plus three NuSMV temporal
